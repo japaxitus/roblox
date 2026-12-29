@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
 
@@ -210,7 +211,7 @@ end
 
 -- ===============================================================
 -- XANAX HUB 12.0 - UI NATIVA (SEM LOADSTRING / BIBLIOTECA EXTERNA)
--- Interface baseada em eventos: nenhum RenderStepped para o menu.
+-- Interface baseada em eventos; cursor sincronizado somente com o menu aberto.
 -- ===============================================================
 local THEME = {
     Background = Color3.fromRGB(0, 0, 0),
@@ -626,6 +627,10 @@ end
 function UI:Destroy()
     if self._destroyed then return end
     self._destroyed = true
+    if self._releaseMenuMouse then
+        self._releaseMenuMouse()
+        self._releaseMenuMouse = nil
+    end
     for _, conn in ipairs(self._connections) do
         if conn and conn.Connected then conn:Disconnect() end
     end
@@ -658,6 +663,7 @@ function UI:CreateWindow(config)
         BorderSizePixel = 0,
         ClipsDescendants = true,
     }), 18)
+    main.Active = true
     outline(main, THEME.Stroke, 1.2)
     local scale = create("UIScale", {Parent = main, Scale = 1})
 
@@ -814,11 +820,76 @@ function UI:CreateWindow(config)
         self:_track(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
     end
 
+    -- Controle do cursor da interface, independente da tecla ESC.
+    -- Nao altera CameraMode nem CameraType: preserva a perspectiva do jogo.
+    local cursorStep = "XanaxHub_MenuCursor_" .. HttpService:GenerateGUID(false)
+    local cursorState = nil
+
+    local function updateMenuCursor()
+        if not cursorState or self._destroyed or not main.Visible
+            or not screen.Enabled or GuiService.MenuIsOpen then
+            return
+        end
+        if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        end
+        if not UserInputService.MouseIconEnabled then
+            UserInputService.MouseIconEnabled = true
+        end
+        -- O delta da camera fica zerado sem impedir a movimentacao do cursor.
+        if UserInputService.MouseDeltaSensitivity ~= 0 then
+            UserInputService.MouseDeltaSensitivity = 0
+        end
+    end
+
+    local function releaseMenuMouse()
+        if not cursorState then return end
+        local saved = cursorState
+        cursorState = nil
+        RunService:UnbindFromRenderStep(cursorStep)
+        UserInputService.MouseDeltaSensitivity = saved.Sensitivity
+        UserInputService.MouseIconEnabled = saved.Icon
+        UserInputService.MouseBehavior = saved.Behavior
+    end
+
+    local function captureMenuMouse()
+        if cursorState or self._destroyed or not screen.Enabled
+            or not main.Visible or GuiService.MenuIsOpen then
+            return
+        end
+        cursorState = {
+            Behavior = UserInputService.MouseBehavior,
+            Icon = UserInputService.MouseIconEnabled,
+            Sensitivity = UserInputService.MouseDeltaSensitivity,
+        }
+        updateMenuCursor()
+        -- Executa apos o controlador de camera padrao, apenas com o painel aberto.
+        RunService:BindToRenderStep(
+            cursorStep, Enum.RenderPriority.Last.Value, updateMenuCursor
+        )
+    end
+
+    local function syncMenuMouse()
+        if main.Visible and screen.Enabled and not GuiService.MenuIsOpen then
+            captureMenuMouse()
+        else
+            releaseMenuMouse()
+        end
+    end
+
+    self._releaseMenuMouse = releaseMenuMouse
+    self:_track(main:GetPropertyChangedSignal("Visible"):Connect(syncMenuMouse))
+    self:_track(screen:GetPropertyChangedSignal("Enabled"):Connect(syncMenuMouse))
+    self:_track(GuiService:GetPropertyChangedSignal("MenuIsOpen"):Connect(syncMenuMouse))
+    self:_track(screen.Destroying:Connect(releaseMenuMouse))
+
     local function setVisible(visible)
         if self._destroyed then return end
         main.Visible = visible
         dock.Visible = (not visible) and (not Settings.HideDockOnMinimize)
+        syncMenuMouse()
     end
+    syncMenuMouse()
     self:_track(UserInputService.InputEnded:Connect(function(input)
         if not dockDragging then return end
         if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input ~= dockPointer then return end
@@ -926,6 +997,7 @@ function UI:CreateWindow(config)
         Parent = main,
         Position = UDim2.new(1, -41, 0, 18),
         Size = UDim2.fromOffset(28, 28),
+        Modal = true,
         BackgroundColor3 = THEME.Surface,
         Text = "X",
         TextSize = 17,
